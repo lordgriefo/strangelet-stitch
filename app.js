@@ -2105,9 +2105,15 @@ function createMediaClipCard(c, isStill) {
   const vtags = (c.vibe_tags || []).slice(0, 3).map((t) => `<span class="tag">${t}</span>`).join('');
   const stags = (c.recommended_sections || []).slice(0, 2).map((s) => `<span class="tag tag-sec">${s}</span>`).join('');
 
+  const rawThumb = c.thumbnail || (isStill ? (c.clip_url || '') : 'assets/melies_moon_isolated.png');
+  const resolvedThumb = toAssetUrl(rawThumb);
+  const thumbSrc = resolvedThumb 
+    ? (resolvedThumb.startsWith('blob:') || resolvedThumb.startsWith('data:') ? resolvedThumb : `${resolvedThumb}?t=${Date.now()}`)
+    : 'assets/melies_moon_isolated.png';
+
   card.innerHTML = `
     <div class="clip-thumb-wrap">
-      <img src="${toAssetUrl(c.thumbnail)}?t=${Date.now()}" alt="${c.filename}" />
+      <img src="${thumbSrc}" alt="${c.filename}" />
       <span class="clip-dur-badge" style="${isStill ? 'background:rgba(124,58,237,0.88);' : ''}">${badgeText}</span>
       <div class="clip-energy-bar" style="width:${energyPct}%;"></div>
     </div>
@@ -2693,7 +2699,7 @@ function renderTimelineView() {
     div.innerHTML = `
       <div class="cut-trim-handle left" title="Drag left edge to trim start time"></div>
       <div class="cut-trim-handle right" title="Drag right edge to trim duration"></div>
-      <div class="cut-block-bg" style="background-image:url('${toAssetUrl(ev.clip_thumbnail)}')"></div>
+      <div class="cut-block-bg" style="background-image:url('${toAssetUrl(ev.clip_thumbnail || (ev.is_image || ev.media_type === 'image' ? ev.clip_url : 'assets/melies_moon_isolated.png'))}')"></div>
       <div class="cut-block-label">${pinIcon}${revIcon}${optIcon}${fxIcon}${roleTag}${transIcon}${kbLabel}${ev.clip_filename}</div>
       <div class="cut-block-meta">${ev.duration.toFixed(2)}s [${(ev.in_point||0).toFixed(1)}s]${speedIcon}</div>
     `;
@@ -6538,7 +6544,10 @@ function openClipInspector(clipId, timelineCutIdx = null) {
 
   setText('inspectorTitle', timelineCutIdx !== null ? `Cut #${timelineCutIdx + 1} — Shot Overrides, Reverse & Optical Inspector` : `Media Inspector (${c.ai_provider_used || 'local_cv'})`);
   const imgEl = document.getElementById('inspectGridImg');
-  if (imgEl) imgEl.src = `${toAssetUrl(c.grid_image || c.thumbnail)}?t=${Date.now()}`;
+  const inspectImgSrc = toAssetUrl(c.grid_image || c.thumbnail || (c.is_image || c.media_type === 'image' ? c.clip_url : 'assets/melies_moon_isolated.png'));
+  if (imgEl && inspectImgSrc) {
+    imgEl.src = (inspectImgSrc.startsWith('blob:') || inspectImgSrc.startsWith('data:')) ? inspectImgSrc : `${inspectImgSrc}?t=${Date.now()}`;
+  }
   setText('inspectFilename', c.filename);
   const mType = (c.media_type || 'video').toUpperCase();
   setText('inspectMetrics', `[${mType}] ${c.width}x${c.height} • ${c.duration}s • Motion Mode: ${c.camera_motion}`);
