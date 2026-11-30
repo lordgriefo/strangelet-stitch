@@ -1309,7 +1309,7 @@ async function handleClientSideApi(path, options = {}) {
 
     const demoLyrics = {
       cues: [
-        { start: 0.5, end: 3.8, text: 'Strangelet Stitch • Cosmic Splicer Online' },
+        { start: 0.5, end: 3.8, text: 'Strangelet Stitch • Cosmic Stitcher Online' },
         { start: 4.2, end: 7.8, text: 'Méliès Moon In Orbit • Video & Stills' },
         { start: 8.2, end: 11.8, text: 'As Above, So Below • Synchronized Splicing' },
         { start: 12.2, end: 15.8, text: '120 BPM Breakbeat • Ready To Render' }
@@ -6992,7 +6992,7 @@ function updateExportFilenameAndPaths() {
     ? Studio.projectName.replace(/[^a-zA-Z0-9_\-]/g, '_')
     : ((Studio.audio && Studio.audio.filename)
         ? Studio.audio.filename.replace(/\.[^/.]+$/, '').replace(/[^a-zA-Z0-9_\-]/g, '_')
-        : 'strangelet_splicer');
+        : 'strangelet_stitch');
   const ext = (exportModalState.profile === 'draft' && exportModalState.format === 'webm') ? '.webm' : '.mp4';
   const profileTag = exportModalState.profile === 'draft' ? 'lightning_draft' : 'master_archive';
   const defaultName = `${songStem}_${profileTag}${ext}`;
@@ -7252,12 +7252,12 @@ async function executeExportRender() {
           }
           if (dlBtn) {
             dlBtn.href = st.output_url;
-            dlBtn.download = st.filename || 'strangelet_splicer.mp4';
+            dlBtn.download = st.filename || 'strangelet_stitch.mp4';
             dlBtn.style.display = 'inline-flex';
           }
           if (bottomDlBtn) {
             bottomDlBtn.href = st.output_url;
-            bottomDlBtn.download = st.filename || 'strangelet_splicer.mp4';
+            bottomDlBtn.download = st.filename || 'strangelet_stitch.mp4';
             bottomDlBtn.style.display = 'inline-flex';
           }
           if (etaText) etaText.textContent = `Completed in ${st.elapsed_seconds || 0}s`;
