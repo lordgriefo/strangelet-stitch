@@ -1051,6 +1051,90 @@ function createProceduralGraphicCanvas(type) {
   return c.toDataURL('image/png');
 }
 
+function extractVideoMetadataAndThumbnail(url) {
+  return new Promise((resolve) => {
+    const v = document.createElement('video');
+    v.preload = 'metadata';
+    v.muted = true;
+    v.playsInline = true;
+    v.setAttribute('playsinline', '');
+    v.setAttribute('muted', '');
+    v.crossOrigin = 'anonymous';
+    v.src = url;
+
+    let resolved = false;
+    const finish = (result) => {
+      if (resolved) return;
+      resolved = true;
+      clearTimeout(timer);
+      v.onloadedmetadata = null;
+      v.onseeked = null;
+      v.onerror = null;
+      resolve(result);
+    };
+
+    const timer = setTimeout(() => {
+      finish({
+        duration: Number(v.duration) || 4.0,
+        width: v.videoWidth || 1280,
+        height: v.videoHeight || 720,
+        thumbnail: ''
+      });
+    }, 4500);
+
+    v.onloadedmetadata = () => {
+      const dur = Number(v.duration) || 4.0;
+      const w = v.videoWidth || 1280;
+      const h = v.videoHeight || 720;
+      const seekTime = Math.min(Math.max(0.1, dur * 0.1), Math.max(0.1, dur - 0.1));
+      try {
+        v.currentTime = seekTime;
+      } catch (_) {
+        finish({ duration: dur, width: w, height: h, thumbnail: '' });
+      }
+    };
+
+    v.onseeked = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        const tw = 280;
+        const th = Math.round((v.videoHeight / (v.videoWidth || 1)) * tw) || 158;
+        canvas.width = tw;
+        canvas.height = th;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(v, 0, 0, tw, th);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+        finish({
+          duration: Number((Number(v.duration) || 4.0).toFixed(2)),
+          width: v.videoWidth || 1280,
+          height: v.videoHeight || 720,
+          thumbnail: dataUrl
+        });
+      } catch (e) {
+        finish({
+          duration: Number((Number(v.duration) || 4.0).toFixed(2)),
+          width: v.videoWidth || 1280,
+          height: v.videoHeight || 720,
+          thumbnail: ''
+        });
+      }
+    };
+
+    v.onerror = () => {
+      finish({ duration: 4.0, width: 1280, height: 720, thumbnail: '' });
+    };
+  });
+}
+
+function extractImageMetadata(url) {
+  return new Promise((resolve) => {
+    const im = new Image();
+    im.onload = () => resolve({ width: im.naturalWidth || 1280, height: im.naturalHeight || 720 });
+    im.onerror = () => resolve({ width: 1280, height: 720 });
+    im.src = url;
+  });
+}
+
 // ── Pure Client-Side Emulation Gateway (No Backend Required) ──
 async function handleClientSideApi(path, options = {}) {
   let payload = {};
@@ -1408,13 +1492,40 @@ async function handleClientSideApi(path, options = {}) {
     for (const file of files) {
       const isImage = VALID_IMAGE_EXT_REGEX.test(file.name);
       const clipUrl = URL.createObjectURL(file);
+      let thumbUrl = '';
+      let clipDur = isImage ? getStillDefaultDuration() : 4.0;
+      let clipW = 1280;
+      let clipH = 720;
+
+      if (isImage) {
+        thumbUrl = clipUrl;
+        try {
+          const imgMeta = await extractImageMetadata(clipUrl);
+          if (imgMeta.width) clipW = imgMeta.width;
+          if (imgMeta.height) clipH = imgMeta.height;
+        } catch (_) {}
+      } else {
+        try {
+          const vidMeta = await extractVideoMetadataAndThumbnail(clipUrl);
+          if (vidMeta.thumbnail) thumbUrl = vidMeta.thumbnail;
+          if (vidMeta.duration && vidMeta.duration > 0.1) clipDur = vidMeta.duration;
+          if (vidMeta.width) clipW = vidMeta.width;
+          if (vidMeta.height) clipH = vidMeta.height;
+        } catch (_) {}
+      }
+
       const newClip = {
         id: `clip_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
         filename: file.name,
         clip_url: clipUrl,
+        thumbnail: thumbUrl || (isImage ? clipUrl : ''),
         media_type: isImage ? 'image' : 'video',
         is_image: isImage,
-        duration: isImage ? getStillDefaultDuration() : 4.0,
+        duration: clipDur,
+        width: clipW,
+        height: clipH,
+        camera_motion: isImage ? 'ken_burns' : 'static',
+        motion_score: isImage ? 30 : 65,
         sequence_order: (Studio.clips ? Studio.clips.length : 0) + 1
       };
       if (!Studio.clips) Studio.clips = [];
@@ -1435,6 +1546,8 @@ async function handleClientSideApi(path, options = {}) {
         clip_id: c.id,
         clip_filename: c.filename,
         clip_url: c.clip_url,
+        clip_thumbnail: c.thumbnail,
+        clip_duration: c.duration || dur,
         media_type: c.media_type,
         is_image: c.is_image,
         start: Number(curT.toFixed(3)),
@@ -1474,6 +1587,8 @@ async function handleClientSideApi(path, options = {}) {
           clip_id: clip.id,
           clip_filename: clip.filename,
           clip_url: clip.clip_url,
+          clip_thumbnail: clip.thumbnail,
+          clip_duration: clip.duration || cutDur,
           media_type: clip.media_type,
           is_image: clip.is_image,
           start: Number(curT.toFixed(3)),
@@ -1512,6 +1627,8 @@ async function handleClientSideApi(path, options = {}) {
       clip_id: clip ? clip.id : 'unknown',
       clip_filename: clip ? clip.filename : 'manual_clip',
       clip_url: clip ? clip.clip_url : '',
+      clip_thumbnail: clip ? clip.thumbnail : '',
+      clip_duration: clip ? (clip.duration || dur) : dur,
       media_type: clip ? clip.media_type : 'image',
       is_image: clip ? clip.is_image : true,
       start: Number(start.toFixed(3)),
@@ -1673,6 +1790,28 @@ function preloadStillImages() {
         const im = new Image();
         im.src = url;
         Studio.imageCache[url] = im;
+      }
+    } else if (c.media_type === 'video' && (!c.thumbnail || c.thumbnail === 'assets/melies_moon_isolated.png')) {
+      const rawUrl = c.clip_url || `/workspace/clips/${c.filename}`;
+      const url = toAssetUrl(rawUrl);
+      if (url) {
+        extractVideoMetadataAndThumbnail(url).then((meta) => {
+          if (meta.thumbnail) {
+            c.thumbnail = meta.thumbnail;
+            if (meta.duration && (!c.duration || c.duration === 4.0)) c.duration = meta.duration;
+            if (meta.width) c.width = meta.width;
+            if (meta.height) c.height = meta.height;
+            const imgEl = document.querySelector(`.clip-card[data-clip-id="${c.id}"] .clip-thumb-wrap img`);
+            if (imgEl) imgEl.src = meta.thumbnail;
+            const badgeEl = document.querySelector(`.clip-card[data-clip-id="${c.id}"] .clip-dur-badge`);
+            if (badgeEl) badgeEl.textContent = `${meta.duration.toFixed(1)}s`;
+            const resEl = document.querySelector(`.clip-card[data-clip-id="${c.id}"] .clip-res-badge`);
+            if (resEl && meta.width && meta.height) resEl.textContent = `${meta.width}x${meta.height}`;
+            document.querySelectorAll(`.cut-block[data-clip-id="${c.id}"] .cut-block-bg, .cut-block[data-clip-filename="${c.filename}"] .cut-block-bg`).forEach((bgEl) => {
+              bgEl.style.backgroundImage = `url('${meta.thumbnail}')`;
+            });
+          }
+        }).catch(() => {});
       }
     }
   });
@@ -2082,6 +2221,7 @@ window.addEventListener('scroll', hideMediaHoverPreview, true);
 function createMediaClipCard(c, isStill) {
   const card = document.createElement('div');
   card.className = 'clip-card';
+  card.setAttribute('data-clip-id', c.id);
   card.draggable = true;
   card.title = 'Click to inspect • Drag onto any timeline cut block to replace its media (or onto empty timeline space to add a block)';
   card.ondragstart = (e) => {
@@ -2126,6 +2266,30 @@ function createMediaClipCard(c, isStill) {
       <div class="tag-row">${seqBadge}${resBadge}${kbBadge}${vtags}${stags}</div>
     </div>
   `;
+
+  if (!isStill && (!c.thumbnail || c.thumbnail === 'assets/melies_moon_isolated.png')) {
+    const rawUrl = c.clip_url || `/workspace/clips/${c.filename}`;
+    const url = toAssetUrl(rawUrl);
+    if (url) {
+      extractVideoMetadataAndThumbnail(url).then((meta) => {
+        if (meta.thumbnail) {
+          c.thumbnail = meta.thumbnail;
+          if (meta.duration && (!c.duration || c.duration === 4.0)) c.duration = meta.duration;
+          if (meta.width) c.width = meta.width;
+          if (meta.height) c.height = meta.height;
+          const imgEl = card.querySelector('.clip-thumb-wrap img');
+          if (imgEl) imgEl.src = meta.thumbnail;
+          const badgeEl = card.querySelector('.clip-dur-badge');
+          if (badgeEl) badgeEl.textContent = `${meta.duration.toFixed(1)}s`;
+          const resEl = card.querySelector('.clip-res-badge');
+          if (resEl && meta.width && meta.height) resEl.textContent = `${meta.width}x${meta.height}`;
+          document.querySelectorAll(`.cut-block[data-clip-id="${c.id}"] .cut-block-bg, .cut-block[data-clip-filename="${c.filename}"] .cut-block-bg`).forEach((bgEl) => {
+            bgEl.style.backgroundImage = `url('${meta.thumbnail}')`;
+          });
+        }
+      }).catch(() => {});
+    }
+  }
 
   const thumbWrap = card.querySelector('.clip-thumb-wrap');
   if (thumbWrap) {
@@ -2679,6 +2843,8 @@ function renderTimelineView() {
     const isPinned = Boolean(ev.pinned);
     div.className = `cut-block ${Studio.selectedCutIndex === idx ? 'selected' : ''} ${isPinned ? 'pinned' : ''}`;
     div.setAttribute('data-cut-idx', String(idx));
+    if (ev.clip_id) div.setAttribute('data-clip-id', ev.clip_id);
+    if (ev.clip_filename) div.setAttribute('data-clip-filename', ev.clip_filename);
     div.style.left = `${ev.start * Studio.pxPerSec}px`;
     div.style.width = `${Math.max(5, ev.duration * Studio.pxPerSec - 1)}px`;
     if (isCutaway && !isPinned) {
@@ -2696,10 +2862,13 @@ function renderTimelineView() {
     const fxIcon = (ev.style_fx && ev.style_fx !== 'clean') || ev.vhs_glitch || ev.strobe ? '✨' : '';
     div.title = `#${idx + 1}: ${ev.clip_filename} (${ev.duration.toFixed(2)}s | in:${(ev.in_point||0).toFixed(2)}s→out:${(ev.out_point||0).toFixed(2)}s)${isPinned ? ' [PINNED]' : ''}${ev.reverse ? ' [REVERSE]' : ''}${speedIcon}\nRight-click for Video Actions (Split, Reverse, Speeds, Video FX, Delete)\nDrag a clip here to replace media • Drag left/right edges to trim`;
 
+    const matchedClip = (Studio.clips || []).find((c) => c.id === ev.clip_id || c.filename === ev.clip_filename);
+    const blockThumb = ev.clip_thumbnail || (matchedClip && matchedClip.thumbnail) || (ev.is_image || ev.media_type === 'image' ? ev.clip_url : '') || 'assets/melies_moon_isolated.png';
+
     div.innerHTML = `
       <div class="cut-trim-handle left" title="Drag left edge to trim start time"></div>
       <div class="cut-trim-handle right" title="Drag right edge to trim duration"></div>
-      <div class="cut-block-bg" style="background-image:url('${toAssetUrl(ev.clip_thumbnail || (ev.is_image || ev.media_type === 'image' ? ev.clip_url : 'assets/melies_moon_isolated.png'))}')"></div>
+      <div class="cut-block-bg" style="background-image:url('${toAssetUrl(blockThumb)}')"></div>
       <div class="cut-block-label">${pinIcon}${revIcon}${optIcon}${fxIcon}${roleTag}${transIcon}${kbLabel}${ev.clip_filename}</div>
       <div class="cut-block-meta">${ev.duration.toFixed(2)}s [${(ev.in_point||0).toFixed(1)}s]${speedIcon}</div>
     `;
@@ -3145,7 +3314,9 @@ function syncVideoDecodersToTime(t, forceSeek = false, bassVal = 0) {
     };
   }
 
-  const cDur = Math.max(0.5, ev.clip_duration || 4.0);
+  const curActiveVid = VideoPool.getActive();
+  const clipDur = Number(ev.clip_duration) || (curActiveVid && Number.isFinite(curActiveVid.duration) && curActiveVid.duration > 0 ? curActiveVid.duration : 0);
+  const cDur = Math.max(0.5, clipDur || 4.0);
   const targetClipTime = ((ev.in_point || 0) + localT) % cDur;
   const isNewSlot = idx !== Studio.activeSlotIndex;
   const resolvedClipUrl = toAssetUrl(ev.clip_url);
@@ -3215,13 +3386,20 @@ function syncVideoDecodersToTime(t, forceSeek = false, bassVal = 0) {
       activeVid.play().catch(() => {});
     }
     try {
-      if (Math.abs(activeVid.currentTime - targetClipTime) > 0.032) {
+      if (Math.abs(activeVid.currentTime - targetClipTime) > 0.04) {
         fastSeekVideo(activeVid, targetClipTime);
       }
     } catch (_) {}
-  } else if (!activeVid.paused && Math.abs(activeVid.currentTime - targetClipTime) > 0.22) {
-    // Normal forward playback: only fastSeek if audio/video drift exceeds 220ms
-    fastSeekVideo(activeVid, targetClipTime);
+  } else {
+    // Normal forward playback: ensure playing if active, and only resync if drift exceeds 280ms
+    if (Studio.isPlaying && !stepPrint12 && !isCurrentlyReversing) {
+      if (activeVid.paused && activeVid.readyState >= 2) {
+        activeVid.play().catch(() => {});
+      }
+      if (Math.abs(activeVid.currentTime - targetClipTime) > 0.28) {
+        fastSeekVideo(activeVid, targetClipTime);
+      }
+    }
   }
 
   if (Studio.isPlaying && ev.fx && ev.fx.speed_ramp && els.chkLiveFx.checked && !stepPrint12 && !isReverse && !isPingPong) {
@@ -3430,7 +3608,7 @@ function renderLoop() {
       drawableSource = (im && im.complete && (im.naturalWidth > 0 || im.width > 0)) ? im : null;
     } else {
       const vid = syncState.videoEl;
-      if (vid && vid.readyState >= 2 && !vid.seeking && vid.videoWidth > 0) {
+      if (vid && vid.readyState >= 2 && vid.videoWidth > 0) {
         drawableSource = vid;
       } else if (VideoPool.hasCachedFrame) {
         // FRAME-DROP FAILSAFE: Video frame not decoded in time for a 1-frame or 2-frame cut;
@@ -5367,18 +5545,23 @@ function toggleScratchPlayback() {
     lastScratchTimestamp = performance.now();
     if (Studio.scratchCurrentTime >= dur - 0.05) {
       Studio.scratchCurrentTime = 0;
+      Studio.activeSlotIndex = -1;
+      syncVideoDecodersToTime(0, true);
+    } else {
+      const activeVid = getActiveDecoderVideo();
+      if (activeVid) activeVid.play().catch(() => {});
     }
-    const activeVid = getActiveDecoderVideo();
-    if (activeVid) activeVid.play().catch(() => {});
 
     function scratchLoop(now) {
       if (!Studio.isPlaying) return;
-      const delta = (now - lastScratchTimestamp) / 1000;
+      const delta = Math.min(0.1, (now - lastScratchTimestamp) / 1000);
       lastScratchTimestamp = now;
       Studio.scratchCurrentTime += delta;
       if (Studio.scratchCurrentTime >= dur) {
         if (Studio.isLooping) {
           Studio.scratchCurrentTime = 0;
+          Studio.activeSlotIndex = -1;
+          syncVideoDecodersToTime(0, true);
         } else {
           Studio.scratchCurrentTime = dur;
           Studio.isPlaying = false;
@@ -5386,7 +5569,6 @@ function toggleScratchPlayback() {
           return;
         }
       }
-      seekToTime(Studio.scratchCurrentTime, false);
       scratchRaf = requestAnimationFrame(scratchLoop);
     }
     scratchRaf = requestAnimationFrame(scratchLoop);
