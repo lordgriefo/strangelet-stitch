@@ -691,6 +691,7 @@ function triggerWorkspaceAutoSave() {
 async function commitWorkspaceAutoSave() {
   try {
     const data = serializeWorkspaceState();
+    localStorage.setItem('strangelet_stitch_active_session', JSON.stringify(data));
     localStorage.setItem('strangelet_splicer_active_session', JSON.stringify(data));
     api('/api/state/restore', {
       method: 'POST',
@@ -726,7 +727,7 @@ async function restoreWorkspaceState(state, isInitialBoot = false) {
     if (state.projectName) {
       Studio.projectName = state.projectName;
       if (els.projectTitleInput) els.projectTitleInput.value = state.projectName;
-      document.title = `Strangelet Splicer — ${state.projectName}`;
+      document.title = `Strangelet Stitch — ${state.projectName}`;
     }
 
     if (state.uiSettings) {
@@ -1054,65 +1055,63 @@ function createProceduralGraphicCanvas(type) {
 function extractVideoMetadataAndThumbnail(url) {
   return new Promise((resolve) => {
     const v = document.createElement('video');
-    v.preload = 'metadata';
+    v.preload = 'auto';
     v.muted = true;
     v.playsInline = true;
     v.setAttribute('playsinline', '');
     v.setAttribute('muted', '');
-    v.crossOrigin = 'anonymous';
-    v.src = url;
+    v.style.cssText = 'position:fixed;top:-9999px;left:-9999px;width:1px;height:1px;opacity:0.01;pointer-events:none;';
+    if (document.body) document.body.appendChild(v);
 
-    let resolved = false;
+    let finished = false;
     const finish = (result) => {
-      if (resolved) return;
-      resolved = true;
+      if (finished) return;
+      finished = true;
       clearTimeout(timer);
       v.onloadedmetadata = null;
+      v.oncanplay = null;
       v.onseeked = null;
       v.onerror = null;
+      try { v.pause(); } catch (_) {}
+      if (v.parentNode) v.parentNode.removeChild(v);
       resolve(result);
     };
 
-    const timer = setTimeout(() => {
-      finish({
-        duration: Number(v.duration) || 4.0,
-        width: v.videoWidth || 1280,
-        height: v.videoHeight || 720,
-        thumbnail: ''
-      });
-    }, 4500);
-
-    v.onloadedmetadata = () => {
-      const dur = Number(v.duration) || 4.0;
-      const w = v.videoWidth || 1280;
-      const h = v.videoHeight || 720;
-      const seekTime = Math.min(Math.max(0.1, dur * 0.1), Math.max(0.1, dur - 0.1));
-      try {
-        v.currentTime = seekTime;
-      } catch (_) {
-        finish({ duration: dur, width: w, height: h, thumbnail: '' });
+    const getCleanDuration = () => {
+      let rawDur = Number(v.duration);
+      if (!Number.isFinite(rawDur) || rawDur <= 0) {
+        try {
+          if (v.seekable && v.seekable.length > 0) {
+            rawDur = v.seekable.end(v.seekable.length - 1);
+          }
+        } catch (_) {}
       }
+      return (Number.isFinite(rawDur) && rawDur > 0) ? rawDur : 4.0;
     };
 
-    v.onseeked = () => {
+    const tryCapture = () => {
       try {
+        const w = v.videoWidth || 1280;
+        const h = v.videoHeight || 720;
+        const dur = getCleanDuration();
         const canvas = document.createElement('canvas');
         const tw = 280;
-        const th = Math.round((v.videoHeight / (v.videoWidth || 1)) * tw) || 158;
+        const th = Math.round((h / (w || 1)) * tw) || 158;
         canvas.width = tw;
         canvas.height = th;
         const ctx = canvas.getContext('2d');
         ctx.drawImage(v, 0, 0, tw, th);
         const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
         finish({
-          duration: Number((Number(v.duration) || 4.0).toFixed(2)),
-          width: v.videoWidth || 1280,
-          height: v.videoHeight || 720,
+          duration: Number(dur.toFixed(2)),
+          width: w,
+          height: h,
           thumbnail: dataUrl
         });
       } catch (e) {
+        const dur = getCleanDuration();
         finish({
-          duration: Number((Number(v.duration) || 4.0).toFixed(2)),
+          duration: Number(dur.toFixed(2)),
           width: v.videoWidth || 1280,
           height: v.videoHeight || 720,
           thumbnail: ''
@@ -1120,9 +1119,31 @@ function extractVideoMetadataAndThumbnail(url) {
       }
     };
 
+    const timer = setTimeout(() => {
+      tryCapture();
+    }, 3000);
+
+    v.onloadedmetadata = () => {
+      const dur = getCleanDuration();
+      const seekTime = Math.min(Math.max(0.05, dur * 0.1), Math.max(0.05, Math.min(dur - 0.05, 1.5)));
+      try {
+        v.currentTime = seekTime;
+      } catch (_) {
+        tryCapture();
+      }
+    };
+
+    v.onseeked = tryCapture;
+    v.oncanplay = () => {
+      if (!v.seeking && v.currentTime > 0) tryCapture();
+    };
+
     v.onerror = () => {
       finish({ duration: 4.0, width: 1280, height: 720, thumbnail: '' });
     };
+
+    v.src = url;
+    try { v.load(); } catch (_) {}
   });
 }
 
@@ -1840,10 +1861,28 @@ async function initStudio() {
     Studio.lyrics = data.lyrics || null;
 
     let restoredFromSession = false;
-    const savedSessionRaw = localStorage.getItem('strangelet_splicer_active_session');
+    const isStaticHost = typeof window !== 'undefined' && (
+      window.location.hostname.includes('github.io') ||
+      window.location.protocol === 'file:'
+    );
+    const savedSessionRaw = localStorage.getItem('strangelet_stitch_active_session') || localStorage.getItem('strangelet_splicer_active_session');
     if (savedSessionRaw) {
       try {
         const savedSession = JSON.parse(savedSessionRaw);
+        if (isStaticHost && savedSession) {
+          if (Array.isArray(savedSession.clips)) {
+            savedSession.clips = savedSession.clips.filter((c) => {
+              const u = c.clip_url || '';
+              return !u.startsWith('/workspace/') && !u.startsWith('http://localhost') && !u.startsWith('file:');
+            });
+          }
+          if (savedSession.timeline && Array.isArray(savedSession.timeline.events)) {
+            savedSession.timeline.events = savedSession.timeline.events.filter((e) => {
+              const u = e.clip_url || '';
+              return !u.startsWith('/workspace/') && !u.startsWith('http://localhost') && !u.startsWith('file:');
+            });
+          }
+        }
         if (savedSession && (savedSession.timeline || savedSession.audio || (savedSession.clips && savedSession.clips.length))) {
           console.log('Restoring workspace state from active session cache...');
           restoredFromSession = await restoreWorkspaceState(savedSession, true);
@@ -3477,10 +3516,10 @@ function drawIdleCanvas() {
   ctxPreview.fillStyle = textPrimary;
   ctxPreview.font = '600 22px Inter, sans-serif';
   ctxPreview.textAlign = 'center';
-  ctxPreview.fillText('Strangelet Splicer — Audio-Reactive Studio', w * 0.5, h * 0.46);
+  ctxPreview.fillText('Strangelet Stitch — Living Reel Stitcher & Cut-Up Lab', w * 0.5, h * 0.46);
   ctxPreview.font = '15px Inter, sans-serif';
   ctxPreview.fillStyle = textMuted;
-  ctxPreview.fillText('Click "⚡ Load Demo Track & Media" or "📂 Import Folder" to splice a music video', w * 0.5, h * 0.53);
+  ctxPreview.fillText('Click "⚡ Synth Demo" or "📁 Add Media" to assemble a beat-synced living reel', w * 0.5, h * 0.53);
 }
 
 function drawSourceInColumn(ctx, src, colIdx, colW, h) {
@@ -4641,7 +4680,7 @@ if (els.chkMajorMonoAltCase) {
 if (els.projectTitleInput) {
   els.projectTitleInput.oninput = (e) => {
     Studio.projectName = e.target.value.trim() || 'Untitled Project';
-    document.title = `Strangelet Splicer — ${Studio.projectName}`;
+    document.title = `Strangelet Stitch — ${Studio.projectName}`;
     triggerWorkspaceAutoSave();
   };
 }
@@ -8547,9 +8586,10 @@ async function resetSessionToCleanSlate() {
   titleInputs.forEach((el) => {
     if (el) el.value = 'Untitled Project';
   });
-  document.title = 'Strangelet Splicer — Untitled Project';
+  document.title = 'Strangelet Stitch — Untitled Project';
 
   // Clear persistent local session storage & sync backend state
+  localStorage.removeItem('strangelet_stitch_active_session');
   localStorage.removeItem('strangelet_splicer_active_session');
   try {
     await api('/api/session/new', { method: 'POST' });
