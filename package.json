@@ -1,7 +1,7 @@
 {
   "name": "strangelet-stitch",
   "productName": "Strangelet Stitch",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Strangelet Stitch — Audio-Reactive Video & Montage Editor with Ken Burns Motion and Automated Beat-Sync Pacing.",
   "main": "backend/main.py",
   "scripts": {

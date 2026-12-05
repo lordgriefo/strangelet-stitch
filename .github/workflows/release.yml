@@ -33,6 +33,19 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Provision FFmpeg Sidecar Binary
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "src-tauri\binaries" | Out-Null
+          $ff = Get-Command ffmpeg.exe -ErrorAction SilentlyContinue
+          if (-not $ff) {
+            choco install ffmpeg -y --no-progress
+            $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+            $ff = Get-Command ffmpeg.exe -ErrorAction Stop
+          }
+          Copy-Item -Force $ff.Source "src-tauri\binaries\ffmpeg-x86_64-pc-windows-msvc.exe"
+          Get-Item "src-tauri\binaries\ffmpeg-x86_64-pc-windows-msvc.exe" | Select-Object Name, Length
+
       - name: Build Tauri Desktop Application
         uses: tauri-apps/tauri-action@v0
         env:

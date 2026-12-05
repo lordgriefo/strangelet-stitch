@@ -60,10 +60,10 @@ const ENOCHIAN_GLYPHS = [
   'DS BRIN PRAF CHIS',
 ];
 
-const VALID_MEDIA_EXT_REGEX = /\.(mp4|mov|webm|mkv|avi|png|jpg|jpeg|webp)$/i;
-const VALID_VIDEO_EXT_REGEX = /\.(mp4|mov|webm|mkv|avi)$/i;
-const VALID_IMAGE_EXT_REGEX = /\.(png|jpg|jpeg|webp)$/i;
-const VALID_AUDIO_EXT_REGEX = /\.(mp3|wav|flac|m4a|ogg|aac)$/i;
+const VALID_MEDIA_EXT_REGEX = /\.(mp4|mov|webm|mkv|avi|m4v|mpg|mpeg|png|jpg|jpeg|webp|gif|bmp|avif)$/i;
+const VALID_VIDEO_EXT_REGEX = /\.(mp4|mov|webm|mkv|avi|m4v|mpg|mpeg)$/i;
+const VALID_IMAGE_EXT_REGEX = /\.(png|jpg|jpeg|webp|gif|bmp|avif)$/i;
+const VALID_AUDIO_EXT_REGEX = /\.(mp3|wav|flac|m4a|ogg|aac|opus|wma|webm)$/i;
 const VALID_LYRIC_EXT_REGEX = /\.(lrc|srt)$/i;
 
 const els = {
@@ -1440,7 +1440,7 @@ async function handleClientSideApi(path, options = {}) {
     return { audio: demoAudio, clips: demoClips, timeline: demoTimeline, lyrics: demoLyrics };
   }
 
-  // 4. Audio File Upload (Decoded Client-Side in Browser)
+  // 4. Audio File Upload (Decoded Client-Side in Browser / Standalone Desktop)
   if (path === '/api/audio/upload') {
     let file = null;
     if (options.body instanceof FormData) {
@@ -1448,12 +1448,17 @@ async function handleClientSideApi(path, options = {}) {
     }
     if (!file) throw new Error('No audio file provided');
     const audioUrl = URL.createObjectURL(file);
-    let duration = 30.0;
+    let duration = 0;
     const peaks = [];
+    let decodedBuffer = null;
     try {
       const actx = await AudioEngine.getContext();
       const ab = await file.arrayBuffer();
-      const decoded = await actx.decodeAudioData(ab);
+      const decoded = await actx.decodeAudioData(ab.slice(0));
+      decodedBuffer = decoded;
+      AudioEngine.rawBuffer = decoded;
+      AudioEngine.rawBufferUrl = audioUrl;
+      Studio.rawAudioBuffer = decoded;
       duration = Number(decoded.duration.toFixed(2));
       const chan = decoded.getChannelData(0);
       const step = Math.max(1, Math.floor(chan.length / 800));
@@ -1467,9 +1472,31 @@ async function handleClientSideApi(path, options = {}) {
         peaks.push(Number(max.toFixed(3)));
       }
     } catch (e) {
-      console.warn('Audio decoding fallback:', e);
-      for (let i = 0; i < 800; i++) peaks.push(Number((Math.random() * 0.6 + 0.1).toFixed(3)));
+      console.warn('Audio WebAudio decode fallback — probing metadata via <audio>:', e);
+      // Probe true duration via native HTML5 <audio> element when WebAudio cannot decode codec directly
+      duration = await new Promise((resolve) => {
+        const probe = document.createElement('audio');
+        probe.preload = 'metadata';
+        let done = false;
+        const finish = (d) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          probe.onloadedmetadata = null;
+          probe.onerror = null;
+          resolve(Number.isFinite(d) && d > 0 ? Number(d.toFixed(2)) : 30.0);
+        };
+        const timer = setTimeout(() => finish(30.0), 4000);
+        probe.onloadedmetadata = () => finish(probe.duration);
+        probe.onerror = () => finish(30.0);
+        probe.src = audioUrl;
+      });
+      for (let i = 0; i < 800; i++) {
+        const wave = 0.25 + 0.45 * Math.abs(Math.sin(i * 0.14)) + 0.2 * Math.abs(Math.cos(i * 0.37));
+        peaks.push(Number(Math.min(0.95, wave).toFixed(3)));
+      }
     }
+    if (!Number.isFinite(duration) || duration <= 0) duration = 30.0;
 
     const bpm = 120;
     const beatSec = 60.0 / bpm;
@@ -1481,11 +1508,20 @@ async function handleClientSideApi(path, options = {}) {
     const snares = [];
     for (let b = 1; b < beats.length; b += 2) snares.push(beats[b]);
 
-    const sections = [
-      { id: 'sec_1', type: 'intro', label: 'INTRO', start: 0, end: Math.min(8.0, duration * 0.25) },
-      { id: 'sec_2', type: 'verse', label: 'VERSE', start: Math.min(8.0, duration * 0.25), end: Math.min(24.0, duration * 0.75) },
-      { id: 'sec_3', type: 'chorus', label: 'CHORUS', start: Math.min(24.0, duration * 0.75), end: duration }
-    ];
+    const sections = duration >= 60
+      ? [
+          { id: 'sec_1', type: 'intro', label: 'INTRO', start: 0, end: Number((duration * 0.12).toFixed(2)) },
+          { id: 'sec_2', type: 'verse', label: 'VERSE 1', start: Number((duration * 0.12).toFixed(2)), end: Number((duration * 0.32).toFixed(2)) },
+          { id: 'sec_3', type: 'chorus', label: 'CHORUS 1', start: Number((duration * 0.32).toFixed(2)), end: Number((duration * 0.50).toFixed(2)) },
+          { id: 'sec_4', type: 'verse', label: 'VERSE 2', start: Number((duration * 0.50).toFixed(2)), end: Number((duration * 0.68).toFixed(2)) },
+          { id: 'sec_5', type: 'drop', label: 'DROP / CLIMAX', start: Number((duration * 0.68).toFixed(2)), end: Number((duration * 0.88).toFixed(2)) },
+          { id: 'sec_6', type: 'outro', label: 'OUTRO', start: Number((duration * 0.88).toFixed(2)), end: duration }
+        ]
+      : [
+          { id: 'sec_1', type: 'intro', label: 'INTRO', start: 0, end: Number((duration * 0.25).toFixed(2)) },
+          { id: 'sec_2', type: 'verse', label: 'VERSE', start: Number((duration * 0.25).toFixed(2)), end: Number((duration * 0.75).toFixed(2)) },
+          { id: 'sec_3', type: 'chorus', label: 'CHORUS', start: Number((duration * 0.75).toFixed(2)), end: duration }
+        ];
 
     Studio.audio = {
       filename: file.name,
@@ -1511,7 +1547,7 @@ async function handleClientSideApi(path, options = {}) {
     if (!files.length) return { clips: Studio.clips || [] };
 
     for (const file of files) {
-      const isImage = VALID_IMAGE_EXT_REGEX.test(file.name);
+      const isImage = (file.type && file.type.startsWith('image/')) || VALID_IMAGE_EXT_REGEX.test(file.name);
       const clipUrl = URL.createObjectURL(file);
       let thumbUrl = '';
       let clipDur = isImage ? getStillDefaultDuration() : 4.0;
@@ -1779,26 +1815,58 @@ async function handleClientSideApi(path, options = {}) {
   return { ok: true, status: 'offline_emulated' };
 }
 
+let LOCAL_BACKEND_STATE = 'unknown'; // 'unknown' | 'online' | 'offline'
+let LOCAL_BACKEND_PROBE_PROMISE = null;
+
+async function probeLocalBackend() {
+  if (LOCAL_BACKEND_STATE !== 'unknown') return LOCAL_BACKEND_STATE === 'online';
+  if (LOCAL_BACKEND_PROBE_PROMISE) return LOCAL_BACKEND_PROBE_PROMISE;
+
+  LOCAL_BACKEND_PROBE_PROMISE = (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 450);
+    try {
+      const probeUrl = resolveApiUrl('/api/state');
+      const resp = await fetch(probeUrl, { method: 'GET', signal: controller.signal });
+      clearTimeout(timer);
+      if (resp.ok) {
+        LOCAL_BACKEND_STATE = 'online';
+        return true;
+      }
+    } catch (_) {
+      clearTimeout(timer);
+    }
+    LOCAL_BACKEND_STATE = 'offline';
+    return false;
+  })();
+
+  return LOCAL_BACKEND_PROBE_PROMISE;
+}
+
 async function api(path, options = {}) {
   const isStaticHost = typeof window !== 'undefined' && (
     window.location.hostname.includes('github.io') ||
     window.location.protocol === 'file:'
   );
 
-  // If running in desktop app or custom backend server, try HTTP first
+  // If running in desktop app or custom backend server, verify local backend quickly once
   if (!isStaticHost) {
-    try {
-      const url = resolveApiUrl(path);
-      const resp = await fetch(url, options);
-      if (resp.ok) {
-        return await resp.json();
+    const backendOnline = await probeLocalBackend();
+    if (backendOnline) {
+      try {
+        const url = resolveApiUrl(path);
+        const resp = await fetch(url, options);
+        if (resp.ok) {
+          return await resp.json();
+        }
+      } catch (_) {
+        // Backend went offline -> switch cleanly to standalone in-app engine
+        LOCAL_BACKEND_STATE = 'offline';
       }
-    } catch (_) {
-      // Backend offline -> seamless fallback to in-browser client emulation
     }
   }
 
-  // Fallback seamlessly to In-Browser Client Emulation
+  // Fallback seamlessly to In-Browser / Standalone Desktop Client Engine
   return await handleClientSideApi(path, options);
 }
 
@@ -6116,13 +6184,24 @@ async function uploadMediaBatch(fileList) {
   }
 
   const chunkSize = 12;
-  for (let i = 0; i < mediaFiles.length; i += chunkSize) {
-    const chunk = mediaFiles.slice(i, i + chunkSize);
-    const fd = new FormData();
-    chunk.forEach((f) => fd.append('files', f));
-    els.clipLibraryList.innerHTML = `<div style="padding:20px;text-align:center;color:var(--accent);">⏳ Analyzing media ${i + 1}–${Math.min(mediaFiles.length, i + chunk.length)} of ${mediaFiles.length}...</div>`;
-    const res = await api('/api/clips/upload', { method: 'POST', body: fd });
-    Studio.clips = res.clips;
+  try {
+    for (let i = 0; i < mediaFiles.length; i += chunkSize) {
+      const chunk = mediaFiles.slice(i, i + chunkSize);
+      const fd = new FormData();
+      chunk.forEach((f) => fd.append('files', f));
+      if (els.clipLibraryList) {
+        els.clipLibraryList.innerHTML = `<div style="padding:20px;text-align:center;color:var(--accent);">⏳ Analyzing media ${i + 1}–${Math.min(mediaFiles.length, i + chunk.length)} of ${mediaFiles.length}...</div>`;
+      }
+      const res = await api('/api/clips/upload', { method: 'POST', body: fd });
+      if (res && Array.isArray(res.clips)) {
+        Studio.clips = res.clips;
+      }
+    }
+  } catch (err) {
+    console.error('Media batch upload error:', err);
+    alert(`Media load failed: ${err.message || err}`);
+    renderClipLibrary();
+    return;
   }
 
   const stillDur = getStillDefaultDuration();
@@ -6178,29 +6257,33 @@ async function uploadMediaBatch(fileList) {
 
 if (els.clipFileInput) {
   els.clipFileInput.onchange = async (e) => {
-    const files = Array.from(e.target.files);
+    const files = Array.from(e.target.files || []);
     if (files.length) await uploadMediaBatch(files);
+    e.target.value = '';
   };
 }
 
 if (els.videoFileInput) {
   els.videoFileInput.onchange = async (e) => {
-    const files = Array.from(e.target.files);
+    const files = Array.from(e.target.files || []);
     if (files.length) await uploadMediaBatch(files);
+    e.target.value = '';
   };
 }
 
 if (els.stillFileInput) {
   els.stillFileInput.onchange = async (e) => {
-    const files = Array.from(e.target.files);
+    const files = Array.from(e.target.files || []);
     if (files.length) await uploadMediaBatch(files);
+    e.target.value = '';
   };
 }
 
 if (els.folderFileInput) {
   els.folderFileInput.onchange = async (e) => {
-    const files = Array.from(e.target.files);
+    const files = Array.from(e.target.files || []);
     if (files.length) await uploadMediaBatch(files);
+    e.target.value = '';
   };
 }
 
@@ -7222,6 +7305,132 @@ async function executeExportRender() {
       body: JSON.stringify(payload),
     });
 
+    // Standalone Desktop / Static Web Mode: Real-Time Canvas + Audio MediaRecorder Render
+    if (!res || !res.job_id) {
+      if (!els.previewCanvas || typeof MediaRecorder === 'undefined') {
+        throw new Error('In-app video recorder is unavailable in this WebView. Run start_studio.bat for FFmpeg rendering.');
+      }
+
+      const totalDur = Math.max(
+        1,
+        (Studio.audio && Studio.audio.duration) ||
+        (Studio.timeline && Studio.timeline.total_duration) ||
+        10
+      );
+      const safeBaseName = (customName || Studio.projectName || 'strangelet_stitch')
+        .replace(/[^a-zA-Z0-9_\-. ]/g, '_')
+        .replace(/\.(mp4|webm)$/i, '');
+      const outFilename = `${safeBaseName}.webm`;
+
+      const mimeCandidates = [
+        'video/webm;codecs=vp9,opus',
+        'video/webm;codecs=vp8,opus',
+        'video/webm',
+      ];
+      const chosenMime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
+
+      const canvasStream = els.previewCanvas.captureStream(Math.min(60, Math.max(24, targetFps || 30)));
+      const tracks = [...canvasStream.getVideoTracks()];
+
+      let audioDest = null;
+      let audioBufferNode = null;
+      try {
+        if (Studio.audio && Studio.audio.audio_url) {
+          const actx = await AudioEngine.getContext();
+          const buf = AudioEngine.processedBuffer || AudioEngine.rawBuffer || (await AudioEngine.loadAudioFromUrl(Studio.audio.audio_url));
+          if (buf) {
+            audioDest = actx.createMediaStreamDestination();
+            audioBufferNode = actx.createBufferSource();
+            audioBufferNode.buffer = buf;
+            audioBufferNode.connect(audioDest);
+            tracks.push(...audioDest.stream.getAudioTracks());
+          }
+        }
+      } catch (audioMixErr) {
+        console.warn('Standalone audio mix fallback (video-only stream):', audioMixErr);
+      }
+
+      const combinedStream = new MediaStream(tracks);
+      const chunks = [];
+      const recorder = new MediaRecorder(
+        combinedStream,
+        chosenMime ? { mimeType: chosenMime, videoBitsPerSecond: 6000000 } : { videoBitsPerSecond: 6000000 }
+      );
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+
+      const startStamp = performance.now();
+      if (statText) statText.textContent = `🎬 Recording standalone video (0%)... Keep window visible`;
+      if (bottomTxt) bottomTxt.textContent = `🎬 Recording standalone video (0%)...`;
+
+      await new Promise((resolve, reject) => {
+        let progressTimer = null;
+        const cleanup = () => {
+          if (progressTimer) clearInterval(progressTimer);
+          try { if (audioBufferNode) audioBufferNode.stop(); } catch (_) {}
+          try { stopPlayback(); } catch (_) {}
+          tracks.forEach((t) => { try { t.stop(); } catch (_) {} });
+        };
+
+        recorder.onerror = (ev) => {
+          cleanup();
+          reject(new Error(ev?.error?.message || 'MediaRecorder error'));
+        };
+
+        recorder.onstop = () => {
+          cleanup();
+          const blob = new Blob(chunks, { type: chosenMime || 'video/webm' });
+          const blobUrl = URL.createObjectURL(blob);
+          const elapsed = ((performance.now() - startStamp) / 1000).toFixed(1);
+
+          if (progBar) progBar.style.width = '100%';
+          if (bottomBar) bottomBar.style.width = '100%';
+          if (statText) statText.textContent = `✅ Standalone render ready (${(blob.size / (1024 * 1024)).toFixed(1)} MB)`;
+          if (bottomTxt) bottomTxt.textContent = `✅ Standalone render complete`;
+          if (etaText) etaText.textContent = `Completed in ${elapsed}s`;
+          if (startBtn) {
+            startBtn.disabled = false;
+            startBtn.textContent = '✅ RENDER FINISHED';
+          }
+          if (dlBtn) {
+            dlBtn.href = blobUrl;
+            dlBtn.download = outFilename;
+            dlBtn.style.display = 'inline-flex';
+          }
+          if (bottomDlBtn) {
+            bottomDlBtn.href = blobUrl;
+            bottomDlBtn.download = outFilename;
+            bottomDlBtn.style.display = 'inline-flex';
+          }
+          resolve();
+        };
+
+        seekToTime(0);
+        recorder.start(250);
+        if (audioBufferNode) {
+          try { audioBufferNode.start(0); } catch (_) {}
+        }
+        startPlayback();
+
+        progressTimer = setInterval(() => {
+          const curT = els.mainAudio && Studio.audio ? (els.mainAudio.currentTime || 0) : ((performance.now() - startStamp) / 1000);
+          const pct = Math.min(99, Math.max(0, Math.round((curT / totalDur) * 100)));
+          const remSec = Math.max(0, Math.ceil(totalDur - curT));
+          if (progBar) progBar.style.width = `${pct}%`;
+          if (bottomBar) bottomBar.style.width = `${pct}%`;
+          if (statText) statText.textContent = `🎬 Recording standalone render (${pct}%) — ${curT.toFixed(1)}s / ${totalDur.toFixed(1)}s`;
+          if (bottomTxt) bottomTxt.textContent = `Recording ${pct}%...`;
+          if (etaText) etaText.textContent = `~${remSec}s remaining`;
+
+          if (curT >= totalDur - 0.08 || !Studio.isPlaying) {
+            if (recorder.state !== 'inactive') recorder.stop();
+          }
+        }, 150);
+      });
+      return;
+    }
+
     const jobId = res.job_id;
     const poll = setInterval(async () => {
       try {
@@ -7594,11 +7803,16 @@ const AudioEngine = {
 
   async loadAudioFromUrl(url) {
     if (!url) return null;
+    if (this.rawBuffer && this.rawBufferUrl === url) {
+      Studio.rawAudioBuffer = this.rawBuffer;
+      return this.rawBuffer;
+    }
     try {
       const actx = await this.getContext();
       const res = await fetch(toAssetUrl(url));
       const arrayBuf = await res.arrayBuffer();
       this.rawBuffer = await actx.decodeAudioData(arrayBuf);
+      this.rawBufferUrl = url;
       Studio.rawAudioBuffer = this.rawBuffer;
       return this.rawBuffer;
     } catch (err) {
